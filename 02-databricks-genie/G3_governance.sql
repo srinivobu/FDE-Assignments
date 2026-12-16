@@ -13,11 +13,11 @@
 
 -- COMMAND ----------
 
-CREATE SCHEMA gold.g3_order_fulfillment;
+CREATE SCHEMA tiger_space.g3_order_fulfillment;
 
 -- COMMAND ----------
 
-CREATE FUNCTION gold.g3_order_fulfillment.can_read_region(order_region STRING)
+CREATE FUNCTION tiger_space.g3_order_fulfillment.can_read_region(order_region STRING)
 RETURNS BOOLEAN
 RETURN CASE lower(session_user())
   WHEN 'na.analyst@example.com' THEN order_region = 'NA'
@@ -27,7 +27,7 @@ END;
 
 -- COMMAND ----------
 
-CREATE TABLE gold.g3_order_fulfillment.orders (
+CREATE TABLE tiger_space.g3_order_fulfillment.orders (
   order_id INT NOT NULL COMMENT 'One row per order',
   region STRING NOT NULL COMMENT 'Fulfillment region',
   order_amount DECIMAL(12,2) NOT NULL COMMENT 'Order amount in USD before tax and shipping'
@@ -36,35 +36,35 @@ COMMENT 'Synthetic orders for the G3 regional access exercise';
 
 -- COMMAND ----------
 
-INSERT INTO gold.g3_order_fulfillment.orders VALUES
+INSERT INTO tiger_space.g3_order_fulfillment.orders VALUES
   (101, 'NA', 100.00), (102, 'NA', 150.00),
   (201, 'EU', 80.00), (202, 'EU', 120.00), (203, 'EU', 200.00),
   (301, 'APAC', 900.00);
 
 -- COMMAND ----------
 
-ALTER TABLE gold.g3_order_fulfillment.orders
-  SET ROW FILTER gold.g3_order_fulfillment.can_read_region ON (region);
+ALTER TABLE tiger_space.g3_order_fulfillment.orders
+  SET ROW FILTER tiger_space.g3_order_fulfillment.can_read_region ON (region);
 
 -- COMMAND ----------
 
 -- Confirm the row filter is listed before granting access.
-DESCRIBE TABLE EXTENDED gold.g3_order_fulfillment.orders;
+DESCRIBE TABLE EXTENDED tiger_space.g3_order_fulfillment.orders;
 
 -- COMMAND ----------
 
-GRANT USE CATALOG ON CATALOG gold TO `na.analyst@example.com`;
-GRANT USE SCHEMA ON SCHEMA gold.g3_order_fulfillment TO `na.analyst@example.com`;
-GRANT SELECT ON TABLE gold.g3_order_fulfillment.orders TO `na.analyst@example.com`;
-GRANT USE CATALOG ON CATALOG gold TO `eu.analyst@example.com`;
-GRANT USE SCHEMA ON SCHEMA gold.g3_order_fulfillment TO `eu.analyst@example.com`;
-GRANT SELECT ON TABLE gold.g3_order_fulfillment.orders TO `eu.analyst@example.com`;
+GRANT USE CATALOG ON CATALOG tiger_space TO `na.analyst@example.com`;
+GRANT USE SCHEMA ON SCHEMA tiger_space.g3_order_fulfillment TO `na.analyst@example.com`;
+GRANT SELECT ON TABLE tiger_space.g3_order_fulfillment.orders TO `na.analyst@example.com`;
+GRANT USE CATALOG ON CATALOG tiger_space TO `eu.analyst@example.com`;
+GRANT USE SCHEMA ON SCHEMA tiger_space.g3_order_fulfillment TO `eu.analyst@example.com`;
+GRANT SELECT ON TABLE tiger_space.g3_order_fulfillment.orders TO `eu.analyst@example.com`;
 
 -- COMMAND ----------
 
 -- MAGIC %md
 -- MAGIC ## Shared space
--- MAGIC Create **G3 - Order Fulfillment** once, using only `gold.g3_order_fulfillment.orders`.
+-- MAGIC Create **G3 - Order Fulfillment** once, using only `tiger_space.g3_order_fulfillment.orders`.
 -- MAGIC Share that same space with both analysts using **Can Run**. Give each analyst warehouse
 -- MAGIC access for the SQL editor. Do not add regional filters or identity-specific instructions.
 -- MAGIC A setup owner who is neither analyst should see zero rows.
@@ -75,13 +75,13 @@ GRANT SELECT ON TABLE gold.g3_order_fulfillment.orders TO `eu.analyst@example.co
 -- COMMAND ----------
 
 SELECT session_user() AS analyst, region, COUNT(*) AS orders, SUM(order_amount) AS total_usd
-FROM gold.g3_order_fulfillment.orders
+FROM tiger_space.g3_order_fulfillment.orders
 GROUP BY region;
 
 -- COMMAND ----------
 
 SELECT session_user() AS analyst, COUNT(*) AS apac_orders
-FROM gold.g3_order_fulfillment.orders
+FROM tiger_space.g3_order_fulfillment.orders
 WHERE region = 'APAC';
 
 -- COMMAND ----------
