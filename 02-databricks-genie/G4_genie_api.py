@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # G4: Follow up on delivered orders using the Genie API
 # MAGIC Import as a Python notebook. Use the G1 Order Fulfillment space with
@@ -73,3 +77,39 @@ show_turn(follow_up, second)
 # MAGIC message IDs and the generated SQL. The second question never mentions delivery.
 # MAGIC Explain whether its SQL retained the delivered-order filter and grouped by
 # MAGIC `orders.region`. Matching conversation IDs alone do not prove context was retained.
+
+# COMMAND ----------
+
+# DBTITLE 1,G4 results
+# MAGIC %md
+# MAGIC ## Results
+# MAGIC Run on 2026-12-16 against the **G1 Order Fulfillment** Genie space (`01f1f991c56c1c7996af5789e4b3a343`), warehouse `genie-serverless-warehouse`.
+# MAGIC
+# MAGIC | | Turn 1 (Cell 5) | Turn 2 (Cell 6) |
+# MAGIC | --- | --- | --- |
+# MAGIC | Question | How many orders have order_status = 'delivered' across all dates? | Break that count down by fulfillment region. |
+# MAGIC | Conversation ID | `01f1f9922eb51c81b1e234acdfd77787` | `01f1f9922eb51c81b1e234acdfd77787` (same) |
+# MAGIC | Message ID | `01f1f9922f911c2883566e23d897392b` | `01f1f99241be12eda7d2d422a95cdd4c` (different) |
+# MAGIC
+# MAGIC **Turn 1 generated SQL**
+# MAGIC ```sql
+# MAGIC SELECT COUNT(*) AS `delivered_order_count`
+# MAGIC FROM `tiger_space`.`order_fulfillment`.`orders`
+# MAGIC WHERE `order_status` = 'delivered'
+# MAGIC ```
+# MAGIC
+# MAGIC **Turn 2 generated SQL**
+# MAGIC ```sql
+# MAGIC SELECT
+# MAGIC   `region`,
+# MAGIC   COUNT(*) AS `delivered_order_count`
+# MAGIC FROM `tiger_space`.`order_fulfillment`.`orders`
+# MAGIC WHERE `order_status` = 'delivered'
+# MAGIC   AND `region` IS NOT NULL
+# MAGIC GROUP BY `region`
+# MAGIC ORDER BY `delivered_order_count` DESC
+# MAGIC ```
+# MAGIC
+# MAGIC **Was context retained?** Yes. The second question never mentions delivery, yet its SQL keeps the `order_status = 'delivered'` filter from turn 1 and groups by `orders.region`. That shows Genie carried the first question's context forward, beyond the two turns simply sharing a conversation ID.
+# MAGIC
+# MAGIC **Note:** Genie added `region IS NOT NULL` on its own, so any delivered orders with no region are left out of the breakdown. The per-region counts may therefore add up to less than the turn 1 total.
