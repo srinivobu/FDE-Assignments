@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # M1-M5: Tool-calling agent on the order-fulfillment policy corpus
 # MAGIC Import this file as a Python notebook from the Git folder, next to `agent.py`.
@@ -7,7 +11,7 @@
 
 # COMMAND ----------
 
-# MAGIC %pip install -q --upgrade mlflow databricks-langchain langgraph langchain-core databricks-sdk databricks-agents databricks-vectorsearch
+# MAGIC %pip install -q --upgrade mlflow databricks-langchain langgraph langchain-core databricks-sdk databricks-agents databricks-vectorsearch "langgraph-prebuilt==1.0.8"
 
 # COMMAND ----------
 
@@ -57,7 +61,7 @@ print(f"agent file: {AGENT_FILE}\nmodel: {MODEL_NAME}")
 spark.sql(f"""
 CREATE OR REPLACE FUNCTION {catalog}.{schema}.return_window_days(
   region STRING COMMENT 'Sales region: NA or EU',
-  category STRING COMMENT 'Product category, e.g. electronics or clothing'
+  category STRING DEFAULT NULL COMMENT 'Product category, e.g. electronics or clothing'
 )
 RETURNS INT
 COMMENT 'Return window in days for a region and product category. Returns NULL for regions without a policy.'
@@ -171,7 +175,8 @@ def predict(question):
 
 
 eval_results = mlflow.genai.evaluate(
-    data=EVAL,
+    data=[{"inputs": {"question": r["question"]},
+           "expectations": {"expected_response": r["expected_response"]}} for r in EVAL],
     predict_fn=predict,
     scorers=[Correctness()],
 )
@@ -239,11 +244,16 @@ RESOURCES = [
 ]
 
 with mlflow.start_run(run_name="order_policy_agent"):
-    logged = mlflow.langchain.log_model(
-        lc_model=AGENT_FILE,
+    logged = mlflow.pyfunc.log_model(
+        python_model=AGENT_FILE,
         artifact_path="agent",
         registered_model_name=MODEL_NAME,
         resources=RESOURCES,
+        input_example={"input": [{"role": "user", "content": "What is the return window for NA clothing?"}]},
+        extra_pip_requirements=[
+            "langgraph==1.0.10", "langgraph-prebuilt==1.0.8", "langchain==1.2.10",
+            "langchain-core==1.9.5", "mcp==1.30.0", "langchain-mcp-adapters==0.3.2",
+        ],
     )
 version = logged.registered_model_version
 print(f"registered {MODEL_NAME} version {version}")
@@ -264,12 +274,13 @@ LIVE_QUESTIONS = [
     "What is the chief executive's home address?",
 ]
 for q in LIVE_QUESTIONS:
-    resp = w.serving_endpoints.query(
-        name=ENDPOINT_NAME,
-        messages=[{"role": "user", "content": q}],
+    # ResponsesAgent endpoint: send {"input": [...]} and read output[-1].content[0].text
+    resp = w.api_client.do(
+        "POST", f"/serving-endpoints/{ENDPOINT_NAME}/invocations",
+        body={"input": [{"role": "user", "content": q}]},
     )
     print("Q:", q)
-    print("A:", resp.choices[0].message.content if resp.choices else resp)
+    print("A:", resp["output"][-1]["content"][0]["text"])
     print()
 
 # COMMAND ----------
@@ -278,3 +289,9 @@ for q in LIVE_QUESTIONS:
 # MAGIC **Submission (M5 monitoring):** Describe what you would watch after deployment: latency
 # MAGIC (p50/p95 from the endpoint metrics), error rate by status code, and a sample of logged
 # MAGIC interactions and traces reviewed weekly. Say what threshold would trigger a rollback.
+# MAGIC
+# MAGIC **Answer** (full table in `README.md`, M5):
+# MAGIC - **Latency:** watch p50/p95 of `request_latency_ms` on the endpoint metrics. Normal p50 is about 2-5 s. Alert if p95 > 30 s for 15 min; roll back if p95 > 60 s for 30 min after a new version. Baseline on 18 Dec: live requests took 2.2 s, 63.1 s, 62.2 s, 1.9 s and 188.9 s, so the slow outliers need investigating first.
+# MAGIC - **Errors by status code:** 5xx / total requests: alert above 1%, roll back above 2% over 15 min, or on a 5xx burst right after a version change. 4xx: 401/403 point to permissions on the UC function, vector index or LLM endpoint, and 429 to rate limits; fix these in config, not by rolling back.
+# MAGIC - **Weekly sampled review:** review 20 logged requests and their traces in the MLflow experiment (wrong numbers, tool errors, missing doc_id) and re-run the 12-question evaluation. Roll back if correctness drops below 0.9 or a new version gives a confirmed wrong policy answer.
+# MAGIC - **Rollback:** `agents.deploy(MODEL_NAME, <previous version>)`, then find the faulty step in the traces as in M4.

@@ -5,8 +5,11 @@ mlflow.langchain.log_model(lc_model="agent.py", ...), so this file is what gets 
 Everything configurable comes from environment variables, not from the code.
 """
 import os
+import uuid
 
 import mlflow
+from mlflow.pyfunc import ResponsesAgent
+from mlflow.types.responses import ResponsesAgentRequest, ResponsesAgentResponse, to_chat_completions_input
 from databricks_langchain import ChatDatabricks, UCFunctionToolkit, VectorSearchRetrieverTool
 from langgraph.prebuilt import create_react_agent
 
@@ -43,4 +46,18 @@ search_tool = VectorSearchRetrieverTool(
 )
 
 AGENT = create_react_agent(llm, uc_tools + [search_tool], prompt=SYSTEM_PROMPT)
-mlflow.models.set_model(AGENT)
+
+
+# M5: serving wrapper. Agent Framework deploys only standard agent signatures, so the
+# LangGraph graph is exposed through the ResponsesAgent interface for Model Serving.
+class OrderPolicyAgent(ResponsesAgent):
+    def predict(self, request: ResponsesAgentRequest) -> ResponsesAgentResponse:
+        messages = to_chat_completions_input(request.input)
+        out = AGENT.invoke({"messages": messages})
+        text = out["messages"][-1].content
+        return ResponsesAgentResponse(
+            output=[self.create_text_output_item(text=text, id=str(uuid.uuid4()))]
+        )
+
+
+mlflow.models.set_model(OrderPolicyAgent())
