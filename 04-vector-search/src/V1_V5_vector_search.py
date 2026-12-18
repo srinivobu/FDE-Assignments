@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # V1-V5: Vector Search on the order-fulfillment policy corpus
 # MAGIC Import this file as a Python notebook from the Git folder. It reads the policy docs from
@@ -85,6 +89,9 @@ def chunk_words(text, size, overlap):
             break
     return chunks
 
+
+if not os.path.isdir(corpus_path) and os.path.isdir("/Workspace" + corpus_path):
+    corpus_path = "/Workspace" + corpus_path
 
 rows = []
 for f in sorted(glob.glob(os.path.join(corpus_path, "*.md"))):
@@ -185,7 +192,7 @@ MARKER = "ZEBRA-FRESHNESS-4471 pilot warehouse pickup window test"
 NEW_ID = "freshness_test__000"
 
 spark.sql(f"""
-  INSERT INTO {SOURCE_TABLE} VALUES
+  INSERT INTO {SOURCE_TABLE} (chunk_id, doc_id, doc_type, chunk_index, chunk_text) VALUES
   ('{NEW_ID}', 'freshness_test', 'test', 0, '{MARKER}')
 """)
 insert_time = time.time()
@@ -246,6 +253,12 @@ try:
     vsc.delete_index(endpoint_name=vs_endpoint, index_name=DAI_NAME)
 except Exception:
     pass
+for _ in range(60):
+    try:
+        vsc.get_index(endpoint_name=vs_endpoint, index_name=DAI_NAME)
+    except Exception:
+        break
+    time.sleep(10)
 
 dai_setup_start = time.time()
 vsc.create_direct_access_index(
@@ -263,6 +276,10 @@ vsc.create_direct_access_index(
     },
 )
 dai = vsc.get_index(endpoint_name=vs_endpoint, index_name=DAI_NAME)
+while not dai.describe().get("status", {}).get("ready"):
+    if time.time() - dai_setup_start > 600:
+        raise TimeoutError("direct access index not ready after 10 minutes")
+    time.sleep(5)
 
 source_rows = spark.table(SOURCE_TABLE).collect()
 vectors = embed([r["chunk_text"] for r in source_rows])
@@ -272,6 +289,22 @@ payload = [
     for r, v in zip(source_rows, vectors)
 ]
 dai.upsert(payload)
+
+
+def dai_query(vec, k):
+    # a new direct access index can briefly answer "not ready" or "does not exist"; retry until it serves
+    deadline = time.time() + 600
+    while True:
+        try:
+            return parse_results(dai.similarity_search(
+                columns=RETURN_COLS, query_vector=vec, num_results=k))
+        except Exception as e:
+            transient = "not ready" in str(e) or "does not exist" in str(e)
+            if not transient or time.time() > deadline:
+                raise
+            time.sleep(5)
+
+
 print(f"direct access index: created and loaded {len(payload)} rows "
       f"in {time.time() - dai_setup_start:.0f}s")
 
@@ -281,8 +314,7 @@ dai.upsert([{"chunk_id": "dai_probe__000", "doc_id": "dai_probe", "doc_type": "t
              "chunk_text": MARKER, "embedding": embed([MARKER])[0]}])
 probe_vec = embed([MARKER])[0]
 while True:
-    res = parse_results(dai.similarity_search(
-        columns=RETURN_COLS, query_vector=probe_vec, num_results=3))
+    res = dai_query(probe_vec, 3)
     if any(r["chunk_id"] == "dai_probe__000" for r in res):
         break
     if time.time() - upsert_start > 300:
@@ -301,8 +333,7 @@ EVAL = [
 overlaps = []
 for q in EVAL:
     dsi_ids = {r["chunk_id"] for r in dsi_search(q, k=5)}
-    dai_ids = {r["chunk_id"] for r in parse_results(dai.similarity_search(
-        columns=RETURN_COLS, query_vector=embed([q])[0], num_results=5))}
+    dai_ids = {r["chunk_id"] for r in dai_query(embed([q])[0], 5)}
     overlaps.append(len(dsi_ids & dai_ids) / 5)
 print(f"top-5 overlap between the two indexes, averaged over {len(EVAL)} questions: "
       f"{sum(overlaps) / len(overlaps):.2f}")

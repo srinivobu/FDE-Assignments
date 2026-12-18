@@ -24,10 +24,74 @@ Design notes for the write-up:
 
 ## Results log
 
-Not run yet. Paste the outputs here, one section per checklist item.
+Run on 18 Dec 2026, from `src/V1_V5_vector_search`. Target: `tiger_space.vector_search`; endpoint: `rag_endpoint`; embeddings: `databricks-gte-large-en` (1024 dimensions).
 
-- V1 (end-to-end): _pending_
-- V2 (freshness, visible without sync / seconds after sync): _pending_
-- V3 (filtered vs unfiltered vs empty filter): _pending_
-- V4 (Delta Sync vs Direct Access: setup, update latency, top-5 overlap): _pending_
-- V5 (`top_k` 3 vs 15: hit rate, distinct docs, context size): _pending_
+### Setup
+
+The source table `tiger_space.vector_search.policy_chunks` has 10 chunks (100 words, 20 overlap, 6 documents) with Change Data Feed enabled.
+
+### V1. End-to-end Delta Sync Index
+
+The Delta Sync Index `policy_chunks_dsi` (TRIGGERED, primary key `chunk_id`, embeddings computed from `chunk_text`) was ready in 64s.
+
+Query: "How many days do EU customers have to return an item?" (top 3)
+
+| rank | chunk_id | doc_type |
+| --- | --- | --- |
+| 1 | returns_policy_eu__000 | returns |
+| 2 | returns_policy_na__000 | returns |
+| 3 | returns_policy_eu__001 | returns |
+
+The expected EU returns chunk is at rank 1.
+
+### V2. Freshness
+
+One row with a unique marker text was inserted into the source table after indexing.
+
+| check | result |
+| --- | --- |
+| Searchable without `sync()`, after waiting 60s | No |
+| Time from calling `sync()` to searchable | 44s |
+| Time from the INSERT to searchable | 114s (includes the 60s wait) |
+
+With a TRIGGERED pipeline, the index does not pick up new rows on its own; they become searchable only after `sync()`, here in under a minute.
+
+### V3. Filtered search
+
+Query: "how long do customers have to send an item back"
+
+| rank | unfiltered (top 5) | doc_type = 'returns' |
+| --- | --- | --- |
+| 1 | returns_policy_na__000 (returns) | returns_policy_na__000 |
+| 2 | returns_policy_eu__001 (returns) | returns_policy_eu__001 |
+| 3 | returns_policy_eu__000 (returns) | returns_policy_eu__000 |
+| 4 | sla_policy__000 (sla) | - |
+| 5 | partial_shipments__000 (shipping) | - |
+
+The `returns` filter removes the unrelated sla and shipping chunks and keeps the three returns chunks in the same order. It returns only 3 rows because only 3 returns chunks exist.
+
+The mismatched filter `doc_type = 'reference'` returned 2 rows for this returns question. These are the reference chunks, none of which answers the question. A filter on a value that exists returns its rows even when they are irrelevant, so it does not return an empty result.
+
+### V4. Delta Sync vs Direct Vector Access
+
+| | Delta Sync Index (`policy_chunks_dsi`) | Direct Vector Access Index (`policy_chunks_dai`) |
+| --- | --- | --- |
+| Setup | Delta table with CDF, then one create call naming the source table, the text column and the embedding endpoint. Databricks computes the embeddings. | Create the index with an explicit schema and embedding dimension, compute the embeddings yourself, then `upsert` the rows. |
+| Setup time | 64s until ready | 12s to create and load 11 rows, including the wait for ready |
+| Update behavior | Write to the Delta table, then call `sync()`. The new row was searchable 44s after `sync()`. | Call `upsert` with the row and its vector. The new row was searchable 0.7s after the upsert. |
+| Control | Embeddings and sync are managed. The Delta table is the source of truth. | Full control over vectors and timing. You must keep the index consistent with the source yourself. |
+
+Top-5 overlap between the two indexes over the 5 eval questions: 1.00. Both indexes use the same embedding model, so they return the same chunks.
+
+Issue seen: for about 20s after creation, the Direct Access index sometimes answered queries with "not ready" or "does not exist", even after its status said ready. The notebook retries these errors.
+
+### V5. Query tuning: top_k 3 vs 15 (Delta Sync Index, 5 eval questions)
+
+| top_k | hit | avg distinct docs | avg context chars |
+| --- | --- | --- | --- |
+| 3 | 5/5 | 2.2 | 1,343 |
+| 15 | 5/5 | 7.0 | 4,665 |
+
+A hit means a chunk from the expected document, containing the expected answer phrase, was returned. With top_k 15 the query returns the whole index (11 rows: 10 policy chunks plus the V2 test row), so the 7 distinct docs include `freshness_test`. top_k 15 gives no extra hits on this corpus and sends about 3.5 times as much context to the LLM.
+
+_To do (submission): say which `top_k` you would use for this corpus and why, and what would change for a larger corpus._
