@@ -1,2 +1,21 @@
+﻿# Secrets and local config
+.env
+.env.*
+*.pem
+*.key
+.databrickscfg
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
 # Genie space objects are not supported by Git folders
 *.geniespace.json
