@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # R1-R5: RAG pipeline on the order-fulfillment policy corpus
 # MAGIC Import this file as a Python notebook from the Git folder, so `corpus/` sits next to it.
@@ -84,6 +88,9 @@ def load_docs(path):
     return docs
 
 
+if not os.path.isdir(corpus_path) and os.path.isdir("/Workspace" + corpus_path):
+    corpus_path = "/Workspace" + corpus_path
+
 docs = load_docs(corpus_path)
 print(f"{len(docs)} documents loaded")
 for d in docs:
@@ -146,6 +153,14 @@ def build_index(table):
         vsc.delete_index(endpoint_name=vs_endpoint, index_name=index_name)
     except Exception:
         pass  # index did not exist yet
+    # deletion is asynchronous: wait until the old index is fully gone
+    import time
+    for _ in range(60):
+        try:
+            vsc.get_index(endpoint_name=vs_endpoint, index_name=index_name)
+        except Exception:
+            break
+        time.sleep(10)
     vsc.create_delta_sync_index_and_wait(
         endpoint_name=vs_endpoint,
         index_name=index_name,
@@ -319,7 +334,9 @@ for item in EVAL:
         "wrong_filter_rank": first_hit_rank(wrong, item["doc"], item["must"]),
     })
 
-display(spark.createDataFrame(r3_rows))
+r3_schema = ("question string, filter string, unfiltered_rank int, filtered_rank int, "
+             "only_in_filter boolean, wrong_filter_hits int, wrong_filter_rank int")
+display(spark.createDataFrame(r3_rows, schema=r3_schema))
 
 # COMMAND ----------
 
