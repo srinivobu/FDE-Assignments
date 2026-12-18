@@ -1,0 +1,14 @@
+command: ["streamlit", "run", "app.py"]
+
+# Values come from app resources attached when the app is created (UI or CLI).
+# Confirm the resource keys in your workspace before deploying.
+env:
+  - name: SQL_WAREHOUSE_ID
+    valueFrom: sql-warehouse
+  - name: GENIE_SPACE_ID
+    valueFrom: genie-space
+  - name: LLM_ENDPOINT
+    valueFrom: llm-endpoint
+  # false = app service principal (D1-D3). Set to "true" to check permissions per user (D4).
+  - name: USE_USER_AUTH
+    value: "false"
